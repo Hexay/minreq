@@ -2,7 +2,7 @@ extern crate minreq;
 mod setup;
 
 use self::setup::*;
-use std::io;
+use std::io::{self, Read, Write};
 
 #[test]
 #[cfg(any(feature = "rustls", feature = "https-openssl", feature = "native-tls"))]
@@ -253,4 +253,56 @@ fn test_massive_content_length() {
     });
     std::thread::sleep(std::time::Duration::from_millis(500));
     // If it were to crash, it would have at this point. Pass!
+}
+
+/// Answers one request per response, on a new connection each, and returns the requests.
+fn serve_raw(responses: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for response in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let len = stream.read(&mut request).unwrap();
+            requests.push(String::from_utf8(request[..len].to_vec()).unwrap());
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (address, server)
+}
+
+#[test]
+fn test_incomplete_body_is_an_error() {
+    for response in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly part",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nhello",
+    ] {
+        let (address, server) = serve_raw(vec![response.to_string()]);
+        match minreq::get(format!("http://{}/", address)).send() {
+            Err(minreq::Error::IoError(err)) => {
+                assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof)
+            }
+            result => panic!("{:?}: {:?}", response, result.map(|r| r.into_bytes())),
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn test_lazy_response_without_body() {
+    let head = "\r\nContent-Length: 100\r\n\r\n";
+    for (method, status) in [
+        (minreq::Method::Head, "200 OK"),
+        (minreq::Method::Get, "304 Not Modified"),
+    ] {
+        let (address, server) = serve_raw(vec![format!("HTTP/1.1 {}{}", status, head)]);
+        let request = minreq::Request::new(method, format!("http://{}/", address));
+        let mut body = Vec::new();
+        let mut response = request.send_lazy().unwrap();
+        assert_eq!(response.read_to_end(&mut body).unwrap(), 0);
+        server.join().unwrap();
+    }
 }

@@ -1,5 +1,5 @@
 use crate::{connection::HttpStream, Error};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::str;
 
 /// An HTTP response.
@@ -270,6 +270,14 @@ impl ResponseLazy {
     }
 }
 
+impl ResponseLazy {
+    /// Makes the body empty, for responses which only describe one in their headers.
+    pub(crate) fn without_body(mut self) -> ResponseLazy {
+        self.state = HttpStreamState::ContentLength { to_go: 0 };
+        self
+    }
+}
+
 impl Read for ResponseLazy {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         use HttpStreamState::*;
@@ -286,6 +294,9 @@ impl Read for ResponseLazy {
 
                 let to_read = buf.len().min(*to_go);
                 let n = self.stream.read(&mut buf[..to_read])?;
+                if n == 0 && to_read > 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
                 *to_go -= n;
                 Ok(n)
             }
@@ -345,6 +356,11 @@ fn read_chunked(
         // take up much memory, long enough to tolerate some chunk
         // extensions (which are ignored).
 
+        // read_line() returns an empty line here too, which would look like the end of the body.
+        if stream.fill_buf()?.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+
         // Get the size of the next chunk
         let length_line = match read_line(stream, Some(1024), Error::MalformedChunkLength) {
             Ok(line) => line,
@@ -385,6 +401,9 @@ fn read_chunked(
 
     let to_read = buf.len().min(*to_go);
     let bytes_read = stream.read(&mut buf[..to_read])?;
+    if bytes_read == 0 && to_read > 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     *to_go -= bytes_read;
 
     // If we're at the end of the chunk...

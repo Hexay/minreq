@@ -290,8 +290,9 @@ impl Request {
     ///
     /// See [`send`](struct.Request.html#method.send).
     pub fn send_lazy(self) -> Result<ResponseLazy, Error> {
+        let is_head = self.method == Method::Head;
         let parsed_request = ParsedRequest::new(self)?;
-        if parsed_request.url.https {
+        let response = if parsed_request.url.https {
             #[cfg(any(feature = "rustls", feature = "openssl", feature = "native-tls"))]
             {
                 Connection::new(parsed_request).send_https()
@@ -302,6 +303,12 @@ impl Request {
             }
         } else {
             Connection::new(parsed_request).send()
+        }?;
+
+        if is_head || response.status_code == 204 || response.status_code == 304 {
+            Ok(response.without_body())
+        } else {
+            Ok(response)
         }
     }
 }
