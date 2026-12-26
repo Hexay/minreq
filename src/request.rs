@@ -331,34 +331,11 @@ impl ParsedRequest {
         //
         // Curl documentation: https://everything.curl.dev/usingcurl/proxies/env
         //
-        // Accepted variables are `http_proxy`, `https_proxy`, `HTTPS_PROXY`, `ALL_PROXY`
+        // Accepted variables are `http_proxy`, `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY`
         //
         // Note: https://everything.curl.dev/usingcurl/proxies/env#http_proxy-in-lower-case-only
         if config.proxy.is_none() {
-            // Set HTTP proxies if request's protocol is HTTPS and they're given
-            if url.https {
-                if let Ok(proxy) =
-                    std::env::var("https_proxy").map_err(|_| std::env::var("HTTPS_PROXY"))
-                {
-                    if let Ok(proxy) = Proxy::new(proxy) {
-                        config.proxy = Some(proxy);
-                    }
-                }
-            }
-            // Set HTTP proxies if request's protocol is HTTP and they're given
-            else if let Ok(proxy) = std::env::var("http_proxy") {
-                if let Ok(proxy) = Proxy::new(proxy) {
-                    config.proxy = Some(proxy);
-                }
-            }
-            // Set any given proxies if neither of HTTP/HTTPS were given
-            else if let Ok(proxy) =
-                std::env::var("all_proxy").map_err(|_| std::env::var("ALL_PROXY"))
-            {
-                if let Ok(proxy) = Proxy::new(proxy) {
-                    config.proxy = Some(proxy);
-                }
-            }
+            config.proxy = proxy_from_env(url.https, |name| std::env::var(name).ok());
         }
 
         Ok(ParsedRequest {
@@ -464,6 +441,18 @@ impl ParsedRequest {
             Ok(())
         }
     }
+}
+
+/// Returns the proxy for the protocol of the request, or else the one for all protocols.
+#[cfg(feature = "proxy")]
+fn proxy_from_env(https: bool, var: impl Fn(&str) -> Option<String>) -> Option<Proxy> {
+    let names: &[&str] = if https {
+        &["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
+    } else {
+        &["http_proxy", "all_proxy", "ALL_PROXY"]
+    };
+    let proxy = names.iter().find_map(|name| var(name))?;
+    Proxy::new(proxy).ok()
 }
 
 /// Alias for [Request::new](struct.Request.html#method.new) with `method` set to
@@ -591,6 +580,35 @@ mod encoding_tests {
         assert_eq!(
             &req.url.path_and_query,
             "/?%C3%B3w%C3%B2=what%27s%20this?%20%F0%9F%91%80"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "proxy"))]
+mod proxy_tests {
+    use super::{proxy_from_env, Proxy};
+
+    fn proxy(https: bool, vars: &[(&str, &str)]) -> Option<Proxy> {
+        proxy_from_env(https, |name| {
+            let (_, value) = vars.iter().find(|(var, _)| *var == name)?;
+            Some(value.to_string())
+        })
+    }
+
+    #[test]
+    fn test_proxy_from_env() {
+        let expected = Proxy::new("a:1").ok();
+        for name in ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
+            assert_eq!(proxy(true, &[(name, "a:1")]), expected, "{}", name);
+        }
+        for name in ["http_proxy", "all_proxy", "ALL_PROXY"] {
+            assert_eq!(proxy(false, &[(name, "a:1")]), expected, "{}", name);
+        }
+        assert_eq!(proxy(true, &[("http_proxy", "a:1")]), None);
+        assert_eq!(proxy(false, &[("HTTP_PROXY", "a:1")]), None);
+        assert_eq!(
+            proxy(true, &[("ALL_PROXY", "b:1"), ("https_proxy", "a:1")]),
+            expected
         );
     }
 }
