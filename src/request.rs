@@ -436,21 +436,10 @@ impl ParsedRequest {
     /// infinite redirection loop was detected, or the redirection
     /// limit was reached.
     pub(crate) fn redirect_to(&mut self, url: &str) -> Result<(), Error> {
-        if url.contains("://") {
-            let mut url = HttpUrl::parse(url, Some(&self.url))
-                .map_err(|_| Error::InvalidProtocolInRedirect)?;
-            std::mem::swap(&mut url, &mut self.url);
-            self.redirects.push(url);
-        } else {
-            // The url does not have the protocol part, assuming it's
-            // a relative resource.
-            let mut absolute_url = String::new();
-            self.url.write_base_url_to(&mut absolute_url).unwrap();
-            absolute_url.push_str(url);
-            let mut url = HttpUrl::parse(&absolute_url, Some(&self.url))?;
-            std::mem::swap(&mut url, &mut self.url);
-            self.redirects.push(url);
-        }
+        let mut url = HttpUrl::parse(&self.url.resolve(url), Some(&self.url))
+            .map_err(|_| Error::InvalidProtocolInRedirect)?;
+        std::mem::swap(&mut url, &mut self.url);
+        self.redirects.push(url);
 
         if self.redirects.len() > self.config.max_redirects {
             Err(Error::TooManyRedirections)
@@ -592,5 +581,38 @@ mod encoding_tests {
             &req.url.path_and_query,
             "/?%C3%B3w%C3%B2=what%27s%20this?%20%F0%9F%91%80"
         );
+    }
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::{get, ParsedRequest};
+
+    #[test]
+    fn test_redirect_locations() {
+        for (location, expected) in [
+            ("https://b.org/x", "https://b.org/x"),
+            ("//b.org/x", "http://b.org/x"),
+            ("/x", "http://a.org:81/x"),
+            (
+                "/login?next=http://b.org/x",
+                "http://a.org:81/login?next=http://b.org/x",
+            ),
+            ("x", "http://a.org:81/dir/x"),
+            ("x..", "http://a.org:81/dir/x.."),
+            ("./x/", "http://a.org:81/dir/x/"),
+            ("../x?y=../z", "http://a.org:81/x?y=../z"),
+            ("../../..", "http://a.org:81/"),
+            ("?x=1", "http://a.org:81/dir/page?x=1"),
+            ("/a%20b:c", "http://a.org:81/a%20b:c"),
+        ] {
+            let request = get("http://a.org:81/dir/page?q=/1/2");
+            let mut request = ParsedRequest::new(request).unwrap();
+            request.redirect_to(location).unwrap();
+            let mut url = String::new();
+            request.url.write_base_url_to(&mut url).unwrap();
+            request.url.write_resource_to(&mut url).unwrap();
+            assert_eq!(url, expected, "{}", location);
+        }
     }
 }

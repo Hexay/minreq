@@ -108,6 +108,8 @@ impl HttpUrl {
                     | '?' => {
                         resource.push(c);
                     }
+                    // The server has already encoded the URL of a redirect
+                    c if redirected_from.is_some() && c.is_ascii_graphic() => resource.push(c),
                     // There is probably a simpler way to do this, but this
                     // method avoids any heap allocations (except extending
                     // `resource`)
@@ -166,6 +168,55 @@ impl HttpUrl {
             path_and_query,
             fragment,
         })
+    }
+
+    /// Resolves a `Location` header against this URL. See [RFC 3986 section
+    /// 5.2](https://datatracker.ietf.org/doc/html/rfc3986#section-5.2).
+    pub(crate) fn resolve(&self, location: &str) -> String {
+        let is_scheme_char = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+        match location.find("://") {
+            Some(i) if location[..i].chars().all(is_scheme_char) => return location.to_string(),
+            _ => {}
+        }
+        if location.starts_with("//") {
+            let scheme = if self.https { "https:" } else { "http:" };
+            return format!("{}{}", scheme, location);
+        }
+
+        let mut resolved = String::new();
+        self.write_base_url_to(&mut resolved).unwrap();
+        let base_path = self.path_and_query.split('?').next().unwrap_or("");
+        match location.chars().next() {
+            Some('/') => resolved.push_str(location),
+            Some('?') => {
+                resolved.push_str(base_path);
+                resolved.push_str(location);
+            }
+            None | Some('#') => {
+                resolved.push_str(&self.path_and_query);
+                resolved.push_str(location);
+            }
+            Some(_) => {
+                let path_end = location.find(&['?', '#'][..]).unwrap_or(location.len());
+                let (path, rest) = location.split_at(path_end);
+                let mut segments: Vec<&str> = base_path.split('/').skip(1).collect();
+                segments.pop();
+                for segment in path.split('/') {
+                    match segment {
+                        "." => {}
+                        ".." => drop(segments.pop()),
+                        _ => segments.push(segment),
+                    }
+                }
+                if let Some(".") | Some("..") = path.rsplit('/').next() {
+                    segments.push("");
+                }
+                resolved.push('/');
+                resolved.push_str(&segments.join("/"));
+                resolved.push_str(rest);
+            }
+        }
+        resolved
     }
 
     /// Writes the `scheme "://" host [ ":" port ]` part to the destination.
