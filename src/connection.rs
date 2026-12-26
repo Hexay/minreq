@@ -301,8 +301,8 @@ fn get_redirect(mut connection: Connection, status_code: u16, url: Option<&str>)
                 Ok(()) => {
                     if status_code == 303 {
                         match connection.request.config.method {
-                            Method::Post | Method::Put | Method::Delete => {
-                                connection.request.config.method = Method::Get;
+                            Method::Post | Method::Put | Method::Patch | Method::Delete => {
+                                connection.request.change_to_get();
                             }
                             _ => {}
                         }

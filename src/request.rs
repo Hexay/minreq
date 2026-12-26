@@ -432,6 +432,16 @@ impl ParsedRequest {
         head
     }
 
+    /// Turns this into a GET request, without the body and the headers about it.
+    pub(crate) fn change_to_get(&mut self) {
+        self.config.method = Method::Get;
+        self.config.body = None;
+        self.config.headers.retain(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            !name.starts_with("content-") && name != "transfer-encoding"
+        });
+    }
+
     /// Returns the redirected version of this Request, unless an
     /// infinite redirection loop was detected, or the redirection
     /// limit was reached.

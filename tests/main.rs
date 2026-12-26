@@ -2,7 +2,7 @@ extern crate minreq;
 mod setup;
 
 use self::setup::*;
-use std::io;
+use std::io::{self, Read, Write};
 
 #[test]
 #[cfg(any(feature = "rustls", feature = "https-openssl", feature = "native-tls"))]
@@ -105,9 +105,9 @@ fn test_redirect_post() {
     // POSTing to /redirect should return a 303, which means we should
     // make a GET request to the given location. This test relies on
     // the fact that the test server only responds to GET requests on
-    // the /a path.
+    // the /a path. The body is not sent again.
     let body = get_body(minreq::post(url("/redirect")).with_body("Q").send());
-    assert_eq!(body, "j: Q");
+    assert_eq!(body, "j: ");
 }
 
 #[test]
@@ -253,4 +253,45 @@ fn test_massive_content_length() {
     });
     std::thread::sleep(std::time::Duration::from_millis(500));
     // If it were to crash, it would have at this point. Pass!
+}
+
+/// Answers one request per response, on a new connection each, and returns the requests.
+fn serve_raw(responses: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for response in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let len = stream.read(&mut request).unwrap();
+            requests.push(String::from_utf8(request[..len].to_vec()).unwrap());
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (address, server)
+}
+
+#[test]
+fn test_303_drops_body() {
+    let (address, server) = serve_raw(vec![
+        "HTTP/1.1 303 See Other\r\nLocation: /done\r\nContent-Length: 0\r\n\r\n".to_string(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string(),
+    ]);
+    minreq::post(format!("http://{}/form", address))
+        .with_header("Content-Type", "text/plain")
+        .with_header("X-Other", "kept")
+        .with_body("secret=1")
+        .send()
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert!(requests[0].contains("Content-Length: 8"));
+    assert_eq!(
+        requests[1],
+        format!(
+            "GET /done HTTP/1.1\r\nHost: {}\r\nX-Other: kept\r\n\r\n",
+            address
+        )
+    );
 }
